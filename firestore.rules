@@ -1,0 +1,74 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // ---------- users ----------
+    // A user can read/create/update their own profile, but can never
+    // make themselves an admin. Admin role is assigned in the Firebase console.
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role == 'patient';
+      allow update: if signedIn()
+        && ((request.auth.uid == uid && request.resource.data.role == resource.data.role)
+            || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    // ---------- services ----------
+    // Public catalogue; only admins can change it.
+    match /services/{serviceId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------- appointments ----------
+    match /appointments/{appointmentId} {
+      allow read: if signedIn()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+
+      // New bookings must belong to the signed-in user and start as "pending".
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending';
+
+      // Admins can change anything. Patients can edit their own appointment,
+      // but cannot confirm/complete it themselves or reassign the owner.
+      allow update: if isAdmin()
+        || (signedIn()
+            && resource.data.userId == request.auth.uid
+            && request.resource.data.userId == resource.data.userId
+            && (request.resource.data.status == resource.data.status
+                || request.resource.data.status in ['pending', 'cancelled']));
+
+      allow delete: if isAdmin()
+        || (signedIn() && resource.data.userId == request.auth.uid);
+    }
+
+    // ---------- slots ----------
+    // One document per booked time, with the ID "YYYY-MM-DD_HHmm".
+    // Creating a document that already exists counts as an update, which is
+    // denied, so two patients can never book the same time slot.
+    match /slots/{slotId} {
+      allow read: if true;
+      allow create: if signedIn()
+        && (request.resource.data.userId == request.auth.uid || isAdmin())
+        && request.resource.data.keys().hasAll(['date', 'time', 'userId', 'appointmentId']);
+      allow update: if false;
+      allow delete: if signedIn()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+  }
+}
